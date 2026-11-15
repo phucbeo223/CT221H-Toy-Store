@@ -1,65 +1,74 @@
 # Kịch bản trình bày đồ án Toyjoy
 
+Đồ án môn Hệ quản trị CSDL nên phần trình bày chính chạy **trực tiếp trong pgAdmin** – giao diện quản trị của PostgreSQL – để thấy rõ mọi xử lý nằm trong CSDL, không qua code ứng dụng. Website cửa hàng dùng để minh họa kết quả phía người dùng (đơn hàng, thông báo, nhật ký). Trang **Phòng thực hành CSDL** trên web là phương án phụ, mặc định tắt.
+
 ## 1. Chuẩn bị
 
-Chạy PostgreSQL (`npm run db:setup`), API và UI (`npm run start:local`). Mở http://127.0.0.1:5173. Tài khoản admin và khách demo ở README. Không cần Gemini key để trình bày phần CSDL.
+1. `docker compose --profile lab up -d` → chạy CSDL, website (http://localhost:5173) và pgAdmin (http://localhost:5050).
+2. Mở pgAdmin (không cần đăng nhập) → **CT221H → Toyjoy – PostgreSQL 18** → chuột phải **toyjoy** → **Query Tool**.
+3. **File → Open → toyjoy-demo** → chọn kịch bản `01_thu_tuc.sql` … `05_phan_tich.sql`. Bôi đen từng khối → **Execute (F5)**. Kết quả ở **Data Output**, thông điệp `RAISE NOTICE` ở tab **Messages**. pgAdmin chỉ hiện kết quả của câu cuối trong khối được chạy.
+4. Mở thêm website, đăng nhập `admin@toyjoy.vn` / `Admin@12345` (Quản trị) và `hello@toyjoy.vn` / `Toyjoy@123` (khách) ở cửa sổ riêng để xem hiệu ứng phía người dùng.
+5. (Tùy chọn) bật Phòng thực hành trên web: `DB_LAB_ENABLED=1 docker compose --profile lab up -d`.
 
-## 2. Thủ tục lưu và giao dịch thành công
+Không cần Gemini key cho phần CSDL. Có key thì làm thêm phần tìm theo ngữ nghĩa bằng câu hỏi tự nhiên.
 
-1. Đăng nhập `hello@toyjoy.vn`.
-2. Chọn một đồ chơi, thêm vào giỏ, đặt hàng với ví demo.
-3. Xem đơn vừa tạo: mã đơn, trạng thái đã thanh toán, tổng tiền từ CSDL.
-4. Xem ví: số dư giảm đúng tổng tiền. Tồn kho giảm đúng số lượng.
-5. Đăng nhập admin → Phòng thực hành CSDL: đọc chữ ký `place_order` với IN và OUT.
-6. Mở `server/index.mjs` để chỉ ra `CALL place_order(...)`; mở `server/db.mjs` để chỉ ra BEGIN, COMMIT, ROLLBACK.
+> Lưu ý PostgreSQL: tham số của `CALL` không được là truy vấn con. Các kịch bản chuẩn bị tham số trước bằng `set_config('demo.x', …, true)` rồi truyền `current_setting('demo.x')::kiểu` vào `CALL`.
 
-Luồng: khóa khách và sản phẩm → kiểm tra stock/tiền → tạo orders → order_items → giảm stock → trừ wallet → payments → COMMIT. Giá do CSDL tính, không tin giá từ trình duyệt. Request key UNIQUE theo khách ngăn cùng một yêu cầu ghi đơn hai lần.
+## 2. Thủ tục lưu: cài đặt, tham số vào/ra, gọi và xuất kết quả – `01_thu_tuc.sql`
 
-## 3. Hủy đơn và hoàn tiền
+1. Khối 1: danh sách thủ tục, tham số IN/OUT và mô tả (lấy từ `pg_proc`). Trong cây đối tượng: **Schemas → public → Procedures** → chuột phải `place_order` → **Properties / CREATE Script**.
+2. Khối 2: mã nguồn `CREATE OR REPLACE PROCEDURE place_order` (`pg_get_functiondef`).
+3. Khối 3 (chạy từ BEGIN đến ROLLBACK): chuẩn bị tham số → `CALL place_order(...)` → Data Output hiện **p_order_id, p_total** (tham số OUT), Messages hiện NOTICE → xem đơn vừa tạo → ROLLBACK. Đổi ROLLBACK thành COMMIT để lưu thật, sau đó mở website (tài khoản hello@toyjoy.vn) thấy đơn mới và thông báo.
+4. Khối 4: gọi hai lần cùng `p_request_key` → chỉ có 1 đơn (chống gửi trùng).
+5. Khối 5: `restock_product` trả OUT tồn kho trước/sau.
+6. Khối 6: phương thức `bitcoin` → `ERROR: Phương thức thanh toán không hợp lệ` (P0001), không ghi gì.
 
-1. Vào Tài khoản → Đơn hàng của tôi → Hủy đơn vừa đặt.
-2. Chỉ ra trạng thái Đã hủy, Đã hoàn tiền vào ví demo.
-3. Tồn kho và số dư trở về ban đầu. `cancel_order` khóa bản ghi và kiểm tra trạng thái, gọi lặp không hoàn tiền thêm.
-4. Đơn đang giao/hoàn tất bị từ chối hủy.
+## 3. Giao dịch và khôi phục khi có sự cố – `02_giao_dich.sql`
 
-Ví nội bộ là mô phỏng; không có thanh toán ngân hàng. Với cổng thanh toán thật phải bổ sung webhook, idempotency và cơ chế bù trừ/hoàn tiền bên ngoài CSDL.
+Chạy **từng câu một** và chạy câu "Ảnh chụp số liệu" trước, trong và sau mỗi kịch bản:
 
-## 4. Sự cố và rollback
+| Kịch bản | Điều xảy ra | Kết quả |
+| --- | --- | --- |
+| A · Lỗi hệ thống giữa chừng | `place_order` thành công (đơn ghi, kho/ví trừ, trigger chạy) rồi `SELECT 1/0` | Giao dịch lỗi → ROLLBACK → mọi con số, kể cả nhật ký và thông báo, trở về như cũ |
+| B · Món thứ hai hết hàng | Món đầu đủ hàng, món sau vượt tồn kho | `ERROR: Không đủ tồn kho cho …` → không món nào được ghi |
+| C · Ví không đủ tiền | Trả bằng ví cho món đắt nhất | `ERROR: Số dư ví demo không đủ` |
+| D · SAVEPOINT | Nhập hàng → SAVEPOINT → câu vi phạm CHECK → `ROLLBACK TO SAVEPOINT` | Chỉ hủy câu lỗi, lần nhập hàng vẫn còn |
+| E · Hai người mua món cuối | Hai cửa sổ Query Tool, cửa sổ 1 chưa COMMIT | Cửa sổ 2 bị treo chờ khóa `FOR UPDATE`; cửa sổ 1 COMMIT → cửa sổ 2 báo hết hàng |
 
-1. Admin → Phòng thực hành CSDL → Chạy demo rollback.
-2. Màn hình cho thấy trước giao dịch, sau CALL nhưng trước lỗi, và sau ROLLBACK.
-3. API cố tình chạy `SELECT 1/0` sau khi đã tạo đơn, giảm stock và chạy trigger.
-4. So sánh số đơn, stock, wallet, audit và notifications: sau rollback trở về ban đầu. Demo ưu tiên ví khi đủ số dư, nếu không đủ thì dùng COD; với COD ví không bị trừ.
-5. Giải thích số thứ tự identity không được rollback, nên đơn có thể nhảy số.
+Giải thích: trigger chạy trong cùng giao dịch nên dữ liệu trigger ghi cũng bị hoàn tác; số identity không quay lại nên mã đơn có thể nhảy số; đã COMMIT thì phải dùng giao dịch bù trừ (`cancel_order`).
 
-## 5. Trigger: cũ/mới, nhật ký và thông báo
+## 4. Trigger: giá trị cũ/mới, nhật ký, thông báo, ràng buộc, đồng bộ – `03_trigger.sql`
 
-1. Admin → Sản phẩm → sửa một sản phẩm, ghi lại giá cũ.
-2. Giảm giá 10.000đ và đổi sort_order rồi lưu.
-3. Nhật ký trigger: có UPDATE, người thực hiện, thời gian, OLD.price/NEW.price và OLD.sort_order/NEW.sort_order.
-4. Tải lại cửa hàng: vị trí sản phẩm và giá đã đổi.
-5. Mở Hộp thư bằng tài khoản khách: có thông báo giảm giá do trigger tạo.
-6. Đổi stock từ trên 5 xuống <=5 để tạo thông báo chỉ dành cho admin.
-7. Trình bày CHECK stock>=0 và FK; update cùng giá trị không tạo audit giả.
+1. Danh sách trigger, thời điểm BEFORE/AFTER, sự kiện. Trong cây đối tượng: **Tables → products → Triggers**.
+2. Khối A: giảm giá + đổi sort_order → audit_logs có giá/sort cũ và mới, notifications có “Giá mới, niềm vui mới!” gửi mọi khách. Chạy với COMMIT rồi mở website: tab **Nhật ký trigger** (admin) và chuông thông báo (khách).
+3. Khối B: cập nhật không đổi gì → không sinh nhật ký.
+4. Khối C: đổi mô tả → embedding bị đặt NULL (đồng bộ AI); sold_count do trigger đồng bộ khi đặt/hủy đơn.
+5. Khối D: đơn Hoàn tất → Chờ xác nhận → `ERROR: Không thể chuyển đơn … từ "Hoàn tất" sang "Chờ xác nhận"` (trg_orders_guard).
+6. Khối E: sửa số tiền thanh toán → `ERROR: Số tiền thanh toán … không khớp tổng đơn …` (trg_payments_guard).
+7. Khối F: nhập hàng cho món đang hết → thông báo “Hàng về rồi!” cho mọi khách.
 
-Thông báo chung dùng một bản ghi audience=all, mọi khách đọc được; trạng thái đã đọc lưu riêng từng người. Đây là thông báo trong website, không gửi email/SMS hàng loạt.
+## 5. Index: dữ liệu lớn, đo thời gian, so sánh tốc độ – `04_index.sql`
 
-## 6. Index và đo hiệu năng
+1. `CALL lab.generate_bench_data(500000, NULL, NULL)` → 500.000 dòng trong schema `lab` (khoảng 1 giây, 72 MB).
+2. Đo thủ công: `EXPLAIN (ANALYZE, BUFFERS)` khi chưa có index (Seq Scan / Gather) → `CREATE INDEX` → đo lại (Index Scan). pgAdmin có thể bấm **Explain Analyze (Shift+F7)** để xem sơ đồ kế hoạch thực thi.
+3. Đo tự động 5 loại index bằng `lab.run_index_benchmark` (gọi qua `LATERAL`): thời gian trước/sau (trung vị 7 lần), tăng tốc, thời gian tạo, dung lượng, chi phí INSERT 5.000 dòng. Kết quả lưu ở bảng `benchmark_results`.
+4. Danh sách index thật của cửa hàng.
 
-1. Admin → Phòng thực hành CSDL → Đo tốc độ thực tế.
-2. Trình bày bảng tạm 200.000 sản phẩm, truy vấn tìm SKU cụ thể.
-3. Trước index: Seq Scan; sau B-tree index: Index Scan (planner có thể chọn khác tùy DB).
-4. Hiển thị thời gian trung vị 7 lần, giải thích warm cache và giới hạn phép đo.
-5. Mở kế hoạch thực thi và xuất CSV; kết quả được lưu trong benchmark_results.
+Nói rõ: tỉ lệ phụ thuộc máy và bộ nhớ đệm; index không miễn phí – tốn dung lượng và làm ghi chậm hơn (thấy rõ ở GIN trigram).
 
-Không khẳng định mọi truy vấn đều nhanh bằng cùng một tỉ lệ. Index chiếm dung lượng và tăng chi phí INSERT/UPDATE.
+## 6. AI & phân tích – `05_phan_tich.sql`
+
+1. Tìm “sản phẩm giống món X” bằng vector đã lưu và `cosine_similarity` (cần đồng bộ embedding một lần trong trang admin, có Gemini key); so với `ILIKE` chỉ tìm đúng cụm chữ. Tìm bằng câu hỏi tự nhiên cần Gemini tạo vector cho câu hỏi nên chạy trên website (Tìm bằng AI).
+2. `CALL generate_sales_history(90, 400, NULL, NULL)` – đã chạy khi khởi động, gọi lại tự bỏ qua.
+3. `forecast_product_demand(7, 28)`: trung bình trượt vs hồi quy tuyến tính, chọn theo MAE, số ngày còn đủ hàng, gợi ý nhập. Website: tab **AI & phân tích** có biểu đồ.
+4. `customer_segments(180)`: điểm R, F, M theo phân vị và nhóm khách. Website: tab **AI & phân tích** có bản đồ nhiệt.
 
 ## 7. Chatbot Gemini — trình bày bằng câu hỏi
 
 1. Bấm **Hỏi Toyjoy** → “Bé 6 tuổi thích vũ trụ, dưới 500.000đ nên mua gì?”. Hỏi tiếp “Có món rẻ hơn không?” để minh họa ngữ cảnh nhiều lượt.
 2. Chatbot đọc danh mục thật, ưu tiên ngữ cảnh embedding/cosine, gọi Gemini để trả lời và trả ID sản phẩm. API đối chiếu ID với catalog trước khi hiển thị thẻ mua hàng. Không có món phù hợp thì chatbot cần nói rõ.
 3. Đăng nhập admin rồi hỏi “Khách nào thuộc nhóm cần chăm sóc?” hoặc “Cửa hàng đã thu bao nhiêu tiền?”. Máy chủ đọc lại PostgreSQL ở mỗi câu hỏi và trả lời theo quy tắc; chỉ admin được hỏi phân nhóm/doanh thu. Số liệu này và lịch sử trả lời nội bộ không được gửi đến Gemini. Câu trả lời ghi nhãn dữ liệu PostgreSQL.
-4. Giải thích: chatbot là giao diện hỏi đáp dễ trình bày; tìm vector và RFM bên dưới vẫn giữ nguyên. RFM là quy tắc, không phải mô hình ML đã huấn luyện. Câu trả lời AI cần đối chiếu dữ liệu trên màn hình.
+4. Giải thích: chatbot là giao diện hỏi đáp dễ trình bày; tìm vector và RFM bên dưới vẫn giữ nguyên. RFM chấm điểm theo phân vị dữ liệu (hàm customer_segments), không phải mô hình ML đã huấn luyện. Câu trả lời AI cần đối chiếu dữ liệu trên màn hình.
 
 ## 8. Khách hàng giao dịch và trao đổi với admin
 
@@ -74,16 +83,7 @@ API đang chạy → `npm run demo:transactions`. Script chỉ dùng 8 khách de
 
 Mở hai cửa sổ có phiên đăng nhập riêng (ví dụ cửa sổ thường và riêng tư). Khách → Hỏi Toyjoy → Nhắn admin; admin@toyjoy.vn / Admin@12345 → Quản trị → Hộp thư khách hàng. Chọn khách, xem tin có mã đơn đính kèm và trả lời; quay lại khách chờ tối đa 5 giây để thấy tin. Dữ liệu lưu khi tải lại; khách khác không thấy hội thoại này. Thay đổi giao hàng trong mục Đơn hàng, rồi xem khách nhận thông báo. Đơn mới vẫn có thể tạo bằng giỏ hàng bình thường.
 
-## 9. Tìm kiếm ngữ nghĩa
+## 9. Kiểm chứng tự động
 
-Chưa có key: AI & phân tích hiển thị Chờ API key. Tìm kiếm AI và chatbot báo chưa cấu hình, tìm từ khóa, hộp thư admin và mua hàng vẫn hoạt động.
-
-Sau khi có key: điền GEMINI_API_KEY trong .env, khởi động lại API → Đồng bộ embedding → bật Tìm bằng AI → nhập “quà cho bé thích khám phá vũ trụ”. Giải thích embedding query và mô tả cùng model, xếp hạng cosine trong PostgreSQL, không dùng LIKE. So sánh vài câu diễn đạt khác nhau và ghi nhận mức phù hợp; chưa có key thì không tuyên bố đã đánh giá chất lượng tìm kiếm.
-
-## 10. Phân tích bổ sung
-
-Mục AI & phân tích có dự báo 7 ngày theo trung bình 28 ngày và phân nhóm RFM. Nói rõ đây là baseline thống kê/quy tắc, dữ liệu lịch sử giả lập; không gắn nhãn mô hình ML huấn luyện hay kết quả Gemini.
-
-## Kiểm chứng tự động
-
-`npm test`: test trong schema tạm, bao gồm hai khách mua cùng món cuối và lỗi sau khi tạo đơn bằng ví. `scripts/check-api.mjs`: kiểm tra 7 API quản trị, demo rollback và benchmark trên DB hiện tại.
+- `npm test`: chạy trong schema tạm. Gồm đặt hàng/hủy đơn nguyên tử, hai khách mua cùng món cuối, lỗi sau khi tạo đơn được ROLLBACK, trigger OLD/NEW, **vòng đời đơn bị chặn khi chuyển sai, thanh toán phải khớp đơn, sold_count đồng bộ, thủ tục nhập hàng trả OUT và báo "Hàng về", nhật ký ví không chứa mật khẩu, dữ liệu lịch sử + dự báo + RFM** (`tests/business-rules.test.mjs`).
+- `TEST_API_URL=http://localhost:5173 node scripts/check-api.mjs` khi hệ thống đang chạy (phần 01–04 chỉ kiểm tra khi bật `DB_LAB_ENABLED=1`): gọi thủ tục, 3 kịch bản lỗi phải khôi phục, 3 vi phạm phải bị chặn, đo index 100.000 dòng, hàm phân tích; ghi kết quả vào `outputs/verification.json`.

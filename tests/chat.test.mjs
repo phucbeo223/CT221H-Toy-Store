@@ -34,7 +34,7 @@ test('private order and admin analytics questions stay local even without a Gemi
    if(sql.includes('AS impossible'))throw new Error('unexpected');
    if(sql.includes('low_stock'))return {rows:[{collected:123000,customers:1,orders:2,low_stock:0}]};
    if(sql.includes('segment'))return {rows:[{name:'Private customer',segment:'Khách hàng tiềm năng'}]};
-   if(sql.includes('forecast_7'))return {rows:[{name:'Toy',stock:5,forecast_7:2}]};
+   if(sql.includes('forecast_product_demand'))return {rows:[{name:'Toy',stock:5,forecast:2,method:'Trung bình trượt'}]};
    return {rows:[{number:42,status:'paid',total:100000}]};
  }},fetch:()=>{throw new Error('Private data must not reach Gemini');},embed:()=>{throw new Error('Private data must not be embedded');}};
  const order=await answerChat({message:'Đơn hàng của tôi?',user:{id:'verified-user',role:'customer',wallet_balance:900000}},deps);

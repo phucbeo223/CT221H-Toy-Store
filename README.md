@@ -12,7 +12,19 @@ docker compose up -d --build
 
 Mở **http://localhost:5173/** sau khi container `app` báo `healthy` trong `docker compose ps`. Lần đầu cần Internet để tải image và thư viện, build giao diện nên sẽ lâu hơn. Không cần tạo `.env` cho phần cửa hàng, đăng nhập, đặt hàng và quản trị.
 
-Docker tự chạy PostgreSQL, áp dụng SQL, tạo tài khoản demo và 120 đơn lịch sử giả lập, nhập 64 sản phẩm cùng ảnh có sẵn rồi chạy giao diện/API bản production. Database được giữ trong volume `toyjoy_data`; khởi động lại không seed đè dữ liệu hay nhập lại danh mục đã có. Database Docker là bộ dữ liệu riêng, không tự sao chép đơn hàng, tin nhắn hay embedding từ PostgreSQL đang chạy trên máy tác giả. API và PostgreSQL chỉ kết nối nội bộ; cổng web được mở trên loopback của máy.
+Docker tự chạy PostgreSQL, áp dụng SQL, tạo tài khoản demo và 120 đơn mẫu, nhập 160 sản phẩm cùng ảnh có sẵn, sinh lịch sử bán hàng 90 ngày (thủ tục `generate_sales_history`, dùng cho dự báo và phân loại khách) rồi chạy giao diện/API bản production. Database được giữ trong volume `toyjoy_data`; khởi động lại không seed đè dữ liệu hay nhập lại danh mục đã có. Database Docker là bộ dữ liệu riêng, không tự sao chép đơn hàng, tin nhắn hay embedding từ PostgreSQL đang chạy trên máy tác giả. API chỉ kết nối nội bộ; cổng web và cổng PostgreSQL chỉ mở trên loopback của máy.
+
+### Demo phần CSDL bằng pgAdmin (khuyên dùng khi trình bày)
+
+```powershell
+docker compose --profile lab up -d
+```
+
+Mở **http://localhost:5050** (pgAdmin 4, không cần đăng nhập). Kết nối **CT221H → Toyjoy – PostgreSQL 18** đã được cấu hình sẵn, bấm vào là kết nối. Mở **Query Tool**, chọn **File → Open → toyjoy-demo** để lấy 5 kịch bản `01_thu_tuc.sql` … `05_phan_tich.sql`; bôi đen từng khối rồi bấm Execute (F5). Dữ liệu trả về ở Data Output, `RAISE NOTICE` của thủ tục ở tab Messages. Lệnh `docker compose up -d` thường (không có `--profile lab`) chỉ chạy cửa hàng.
+
+**Phòng thực hành CSDL trên web** (trang quản trị) mặc định **tắt** vì đây là công cụ trình bày, không thuộc chức năng bán hàng. Muốn bật: đặt `DB_LAB_ENABLED=1` trong `.env` (hoặc `DB_LAB_ENABLED=1 docker compose up -d`). Tab Nhật ký trigger và AI & phân tích luôn có.
+
+**Kết nối bằng công cụ cài trên máy (pgAdmin desktop / DBeaver / psql):** host `127.0.0.1`, port `5434`, database `toyjoy`, user `toyjoy`, mật khẩu `toyjoy-local-demo` (hoặc `POSTGRES_PASSWORD` trong `.env`). Đổi cổng bằng `DB_PORT=...` trong `.env`. Các file `db/demo/01…05_*.sql` là kịch bản chạy trực tiếp trong hệ quản trị cho 5 yêu cầu của đồ án.
 
 ```powershell
 docker compose ps           # Kiểm tra trạng thái
@@ -43,7 +55,7 @@ Mở **http://127.0.0.1:5173/**. API: `127.0.0.1:3001`; PostgreSQL riêng của 
 
 Chế độ phát triển cục bộ dùng runtime Node và Vite proxy cho `/api`, tránh phụ thuộc Worker khi đọc API localhost. Các yêu cầu đọc thông thường có giới hạn chờ 15 giây và hiển thị lỗi để thử lại; đồng bộ embedding có thời hạn riêng dài hơn. Build dành cho Sites vẫn giữ tích hợp Cloudflare.
 
-Đã cài thư viện, tạo CSDL và nạp dữ liệu trên máy này. Danh mục hiện tại có 64 sản phẩm ảnh thật và đã đồng bộ 64/64 embedding. `db:setup` khởi động lại cụm PostgreSQL nếu cần. Dữ liệu nằm ở `.local/pgdata`, không đụng vào cụm PostgreSQL khác trên máy.
+Đã cài thư viện, tạo CSDL và nạp dữ liệu trên máy này. Danh mục hiện tại có 160 sản phẩm ảnh thật (cần đồng bộ embedding cho các sản phẩm mới). `db:setup` khởi động lại cụm PostgreSQL nếu cần. Dữ liệu nằm ở `.local/pgdata`, không đụng vào cụm PostgreSQL khác trên máy.
 
 ## Cài mới
 
@@ -55,6 +67,7 @@ npm run db:setup
 npm run db:migrate
 npm run db:seed
 npm run catalog:import
+npm run db:history
 npm run start:local
 ```
 
@@ -74,10 +87,30 @@ Sau khi đăng nhập admin, bấm biểu tượng **Tài khoản → Quản tr�
 
 ## Chức năng
 
-- Danh mục 64 món đồ chơi với ảnh chụp sản phẩm thật, có nguồn tham khảo, chi tiết sản phẩm, lọc theo danh mục/tuổi, sắp xếp, tìm từ khóa.
+- Danh mục 160 món đồ chơi với ảnh chụp sản phẩm thật, có nguồn tham khảo, chi tiết sản phẩm, lọc theo danh mục/tuổi, sắp xếp, tìm từ khóa.
 - Giỏ hàng và yêu thích lưu trên trình duyệt; đăng ký/đăng nhập; đặt COD hoặc ví demo; xem/hủy đơn; thông báo trong website.
 - Quản trị sản phẩm, giá, tồn kho, độ tuổi, ẩn/hiện, thứ tự hiển thị; quản lý trạng thái giao hàng.
-- Trang phòng thực hành CSDL: đọc thủ tục/trigger/index thực tế từ PostgreSQL, demo lỗi và rollback, benchmark và xuất CSV.
+- **Demo CSDL trong pgAdmin** (`docker compose --profile lab up -d` → http://localhost:5050) với 5 kịch bản `db/demo/*.sql`.
+- **Phòng thực hành CSDL trên web** (mặc định tắt, bật bằng `DB_LAB_ENABLED=1`; Quản trị → Phòng thực hành CSDL, có chế độ trình chiếu) – 5 phần ứng với 5 yêu cầu đồ án:
+  1. **Thủ tục lưu**: xem mã nguồn, tham số IN/OUT; gọi `place_order`, `cancel_order`, `update_order_status`, `restock_product` với COMMIT hoặc ROLLBACK, xem OUT, NOTICE và dữ liệu bị ảnh hưởng.
+  2. **Giao dịch**: 4 kịch bản (thành công, hết hàng, ví không đủ, lỗi hệ thống) với đối chiếu trước/trong/sau; giao dịch bù trừ; hai khách tranh mua món cuối (`FOR UPDATE`).
+  3. **Trigger**: chạy UPDATE và xem nhật ký OLD/NEW, thông báo tới mọi khách/admin, đồng bộ (`sold_count`, embedding); thử vi phạm ràng buộc dịch vụ (vòng đời đơn, thanh toán khớp đơn, CHECK).
+  4. **Index**: sinh 100.000–1.000.000 dòng trong schema `lab`, đo 5 loại index (B-tree, khoảng, nhiều cột, một phần, GIN trigram): thời gian, tăng tốc, kế hoạch thực thi, dung lượng, chi phí INSERT; lưu lịch sử, xuất CSV.
+  5. **AI & phân tích**: so sánh LIKE với tìm theo ngữ nghĩa (Gemini embedding + `cosine_similarity`), dự báo nhu cầu (trung bình trượt vs hồi quy tuyến tính, chọn theo MAE), phân loại khách RFM theo phân vị.
+
+## Cấu trúc CSDL
+
+| File | Nội dung |
+| --- | --- |
+| `db/001_schema.sql` | Bảng, CHECK, khóa ngoại, index; thủ tục `place_order`, `cancel_order`; trigger nhật ký, sự kiện sản phẩm/đơn hàng; `cosine_similarity` |
+| `db/002`, `db/003` | Ảnh sản phẩm; tin nhắn khách – admin |
+| `db/004_business_rules.sql` | Ràng buộc dịch vụ bằng trigger (vòng đời đơn, thanh toán khớp đơn), nhật ký ví/thanh toán, đồng bộ `sold_count`, thủ tục `update_order_status`, `restock_product` |
+| `db/005_analytics.sql` | `forecast_product_demand`, `product_daily_sales`, `customer_segments`, thủ tục `generate_sales_history` |
+| `db/006_index_lab.sql` | Index trigram cho tìm từ khóa; schema `lab`, `lab.generate_bench_data`, `lab.run_index_benchmark` |
+| `db/demo/*.sql` | Kịch bản chạy trong pgAdmin/DBeaver/psql (gắn sẵn vào pgAdmin Docker ở thư mục toyjoy-demo) |
+| `docker/pgadmin/servers.json` | Kết nối pgAdmin cấu hình sẵn tới CSDL toyjoy |
+
+Mọi file SQL chạy lại được nhiều lần (`db:migrate` và Docker áp dụng lại mỗi lần khởi động).
 - Semantic search bằng Gemini embeddings; dự báo nhu cầu bằng trung bình 28 ngày và phân nhóm khách bằng quy tắc RFM có giải thích công thức.
 - **Hỏi Toyjoy**: chatbot Gemini tư vấn theo danh mục, tuổi, ngân sách và ngữ cảnh hội thoại; hiển thị sản phẩm để thêm giỏ. Admin có thể hỏi số tiền đã thu, phân nhóm RFM và dự báo từ dữ liệu PostgreSQL.
 - **Nhắn admin / Hộp thư khách hàng**: trao đổi hai chiều, đính kèm đơn hàng, tự cập nhật 5 giây, thông báo trong ứng dụng. Mỗi khách chỉ đọc được hội thoại và đơn của chính mình; gửi lại cùng mã yêu cầu không tạo tin trùng.
@@ -179,12 +212,12 @@ Bản hiện tại chạy **cục bộ** với PostgreSQL và Node API thật. C
 
 Thông báo hiện ở trong ứng dụng; chưa kết nối email/SMS, cổng thanh toán hay đơn vị vận chuyển. Đăng nhập dùng mật khẩu scrypt có salt và session token băm trong DB, cookie HttpOnly/SameSite; các API quản trị kiểm tra quyền ở máy chủ.
 
-## Danh mục ảnh thật (64 sản phẩm)
+## Danh mục ảnh thật (160 sản phẩm)
 
-8 thú bông, 8 búp bê, 12 LEGO, 8 Rubik, 8 cờ/board game, 8 xe/mô hình, 6 sáng tạo và 6 giáo dục. 16 sản phẩm SVG cũ được ẩn, giữ nguyên bản ghi để bảo toàn đơn hàng cũ. Dữ liệu mới có ảnh thật và liên kết nguồn trong cửa sổ chi tiết; tuổi lọc, giá và tồn kho là dữ liệu demo.
+22 thú bông, 20 búp bê, 26 LEGO, 12 Rubik, 18 cờ/board game, 22 xe/mô hình, 20 sáng tạo và 20 giáo dục. Mô tả có thêm thương hiệu, độ tuổi (lấy từ trang nguồn khi có), số chi tiết, tỉ lệ mô hình và câu chủ đề để tìm kiếm ngữ nghĩa phân biệt được từng món. Mỗi nhóm giới hạn số món cùng thương hiệu và bỏ các mẫu chỉ khác màu. 16 sản phẩm SVG cũ được ẩn, giữ nguyên bản ghi để bảo toàn đơn hàng cũ. Dữ liệu mới có ảnh thật và liên kết nguồn trong cửa sổ chi tiết; tuổi lọc, giá và tồn kho là dữ liệu demo.
 
 - `npm run catalog:import`: nhập lại từ `data/photo-catalog.json` và ảnh đã lưu, không tải mạng; không ghi đè tồn kho của các món đã có.
-- `npm run catalog:refresh`: lấy lại danh mục công khai và ảnh từ MyKingdom/SpeedCubeShop.
+- `npm run catalog:refresh`: lấy thêm danh mục công khai và ảnh từ MyKingdom/SpeedCubeShop (giữ nguyên các món đã có), rồi nạp vào CSDL. Thêm `-- --fetch-only` để chỉ tải về, không cần CSDL.
 - `npm run ai:sync`: chỉ tạo embedding mới hoặc đã thay đổi. Có 3 tác vụ đồng thời và trạng thái tiến độ trong giao diện quản trị.
 - Nguồn chi tiết: [docs/IMAGE_SOURCES.md](docs/IMAGE_SOURCES.md).
 - Sản phẩm mới chưa có lịch sử bán sẽ có dự báo baseline bằng 0 cho đến khi có dữ liệu đơn hàng.

@@ -52,8 +52,8 @@ export default defineConfig(async ({ command }) => {
           "/api": {
             target: process.env.API_ORIGIN || "http://127.0.0.1:3001",
             changeOrigin: false,
-            proxyTimeout: 130000,
-            timeout: 130000,
+            proxyTimeout: 200000,
+            timeout: 200000,
           },
         },
       } : {}),

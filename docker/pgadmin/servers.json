@@ -1,0 +1,15 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "Toyjoy – PostgreSQL 18",
+      "Group": "CT221H",
+      "Host": "db",
+      "Port": 5432,
+      "MaintenanceDB": "toyjoy",
+      "Username": "toyjoy",
+      "SSLMode": "prefer",
+      "PassFile": "/tmp/pgpass",
+      "Comment": "CSDL của website Toyjoy (đồ án CT221H). Kịch bản demo: File > Open > thư mục toyjoy-demo."
+    }
+  }
+}

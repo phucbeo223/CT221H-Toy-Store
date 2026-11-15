@@ -47,7 +47,7 @@ test('trigger records OLD/NEW sort and price, broadcasts price reduction and ign
  const {product}=await fixture();await db.query('UPDATE products SET sort_order=7,price=90000 WHERE id=$1',[product.id]);
  const log=(await db.query("SELECT * FROM audit_logs WHERE record_id=$1 AND operation='UPDATE' ORDER BY id DESC LIMIT 1",[String(product.id)])).rows[0];
  assert.equal(log.old_data.sort_order,0);assert.equal(log.new_data.sort_order,7);assert.equal(log.old_data.price,100000);assert.equal(log.new_data.price,90000);
- assert.ok((await db.query("SELECT * FROM notifications WHERE audience='all' AND body LIKE '%90000%'")).rowCount>0);
+ assert.ok((await db.query("SELECT * FROM notifications WHERE audience='all' AND body LIKE '%90.000%'")).rowCount>0);
  const count=(await db.query('SELECT count(*) FROM audit_logs')).rows[0].count;await db.query('UPDATE products SET sort_order=sort_order WHERE id=$1',[product.id]);assert.equal((await db.query('SELECT count(*) FROM audit_logs')).rows[0].count,count);
  await db.query("UPDATE products SET embedding=ARRAY[1.0,0.0],embedding_model='test' WHERE id=$1",[product.id]);await db.query('UPDATE products SET min_age=4 WHERE id=$1',[product.id]);assert.equal((await db.query('SELECT embedding FROM products WHERE id=$1',[product.id])).rows[0].embedding,null);
 });

@@ -17,6 +17,7 @@
     "db:setup": "node scripts/setup-db.mjs",
     "db:migrate": "node --env-file=.env scripts/migrate.mjs",
     "db:seed": "node --env-file=.env scripts/seed.mjs",
+    "db:history": "node --env-file=.env scripts/seed-history.mjs",
     "test": "node --env-file=.env --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "start:local": "node scripts/start-local.mjs",

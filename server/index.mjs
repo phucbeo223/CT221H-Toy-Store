@@ -1,13 +1,17 @@
 import express from 'express';
 import {rateLimit} from 'express-rate-limit';
 import {z} from 'zod';
-import {randomUUID} from 'node:crypto';
 import {pool,transaction} from './db.mjs';
 import {hashPassword,verifyPassword,createSession,identify,requireUser,requireAdmin,digest} from './auth.mjs';
 import {embed,indexProducts,model,indexingProgress} from './gemini.mjs';
 import {PRODUCT_CATEGORIES} from '../lib/categories.mjs';
 import {answerChat} from './chat.mjs';
 import {supportRoutes} from './support.mjs';
+import {labRoutes,analyticsRoutes} from './lab.mjs';
+
+// Phòng thực hành CSDL là công cụ trình bày đồ án, mặc định TẮT; bật bằng DB_LAB_ENABLED=1.
+// Demo chính chạy trực tiếp trong pgAdmin (docker compose --profile lab) với các tệp db/demo/*.sql.
+const DB_LAB_ENABLED=process.env.DB_LAB_ENABLED==='1';
 
 const app=express();
 const appOrigin=process.env.APP_ORIGIN||'http://127.0.0.1:5173';
@@ -26,7 +30,7 @@ app.use((req,res,next)=>{
 app.use(identify);
 const authLimit=rateLimit({windowMs:15*60000,limit:40,standardHeaders:'draft-8',legacyHeaders:false,message:{error:'Bạn đã thử quá nhiều lần. Vui lòng thử lại sau.'}});
 const aiLimit=rateLimit({windowMs:60000,limit:20,message:{error:'Vui lòng chờ một phút trước khi tìm kiếm tiếp.'}});
-const publicProduct='id,sku,name,description,category,price,original_price,stock,min_age,max_age,art,color,badge,sort_order,active,image_url,image_alt,image_source_url,source_url,source_name,brand';
+const publicProduct='id,sku,name,description,category,price,original_price,stock,sold_count,min_age,max_age,art,color,badge,sort_order,active,image_url,image_alt,image_source_url,source_url,source_name,brand';
 const uuid=z.string().uuid();
 const address=z.object({name:z.string().trim().min(2).max(100),phone:z.string().regex(/^(\+84|0)[0-9]{9,10}$/,'Số điện thoại không hợp lệ'),detail:z.string().trim().min(8).max(500)});
 const productSchema=z.object({sku:z.string().trim().min(2).max(50),name:z.string().trim().min(3).max(150),description:z.string().trim().min(10).max(3000),category:z.enum(PRODUCT_CATEGORIES),price:z.coerce.number().int().min(1000).max(100000000),original_price:z.coerce.number().int().min(0).max(100000000).nullable().optional(),stock:z.coerce.number().int().min(0).max(100000),min_age:z.coerce.number().int().min(0).max(18),max_age:z.coerce.number().int().min(0).max(99),art:z.enum(['blocks','bear','car','robot','dino','rocket','puzzle','music']),color:z.string().regex(/^#[a-fA-F0-9]{6}$/),badge:z.string().trim().max(30).nullable().optional(),sort_order:z.coerce.number().int().min(0).max(10000),active:z.boolean(),image_url:z.string().max(500).regex(/^\/products\/[a-z0-9-]+\.(jpg|png|webp|avif)$/).nullable().optional(),image_alt:z.string().max(180).nullable().optional()}).refine(p=>p.max_age>=p.min_age,{message:'Tuổi tối đa phải lớn hơn hoặc bằng tuổi tối thiểu'});
@@ -49,11 +53,12 @@ app.post('/api/auth/logout',async(req,res)=>{if(req.sessionToken)await pool.quer
 app.get('/api/products',async(req,res)=>{
   const q=z.object({q:z.string().max(150).optional(),category:z.string().max(50).optional(),age:z.coerce.number().int().min(0).max(18).optional(),sort:z.enum(['popular','price-asc','price-desc','newest']).default('popular')}).parse(req.query);
   const params=[],conditions=['active'];
-  if(q.q){params.push('%'+q.q.replace(/[\\%_]/g,'\\$&')+'%');conditions.push(`(name ILIKE $${params.length} OR description ILIKE $${params.length})`);}
+  // Biểu thức trùng với index GIN trigram idx_products_search_trgm (db/006).
+  if(q.q){params.push('%'+q.q.replace(/[\\%_]/g,'\\$&')+'%');conditions.push(`(name||' '||description) ILIKE $${params.length}`);}
   if(q.category){params.push(q.category);conditions.push(`category=$${params.length}`);}
   if(q.age!==undefined){params.push(q.age);conditions.push(`min_age<=$${params.length} AND max_age>=$${params.length}`);}
   const sort={popular:'sort_order,id','price-asc':'price,id','price-desc':'price DESC,id',newest:'id DESC'}[q.sort];
-  const r=await pool.query(`SELECT ${publicProduct} FROM products WHERE ${conditions.join(' AND ')} ORDER BY ${sort} LIMIT 100`,params);
+  const r=await pool.query(`SELECT ${publicProduct} FROM products WHERE ${conditions.join(' AND ')} ORDER BY ${sort} LIMIT 300`,params);
   res.json({products:r.rows});
 });
 app.post('/api/search/semantic',aiLimit,async(req,res)=>{
@@ -110,59 +115,19 @@ app.put('/api/admin/products/:id',async(req,res)=>{
 app.get('/api/admin/orders',async(req,res)=>res.json({orders:(await pool.query('SELECT o.*,u.name,u.email,p.status payment_status FROM orders o JOIN users u ON u.id=o.user_id JOIN payments p ON p.order_id=o.id ORDER BY o.created_at DESC LIMIT 200')).rows}));
 app.post('/api/admin/orders/:id/status',async(req,res)=>{
   const id=uuid.parse(req.params.id),{status}=z.object({status:z.enum(['shipping','completed'])}).parse(req.body);
-  await transaction(req.user.email,async c=>{
-    const o=(await c.query('SELECT * FROM orders WHERE id=$1 FOR UPDATE',[id])).rows[0];if(!o)throw Object.assign(new Error('Không tìm thấy đơn.'),{status:404});
-    const allowed={pending:['shipping'],paid:['shipping'],shipping:['completed']};
-    if(!allowed[o.status]?.includes(status))throw Object.assign(new Error('Chuyển trạng thái không hợp lệ.'),{status:409});
-    await c.query('UPDATE orders SET status=$1 WHERE id=$2',[status,id]);
-    if(status==='completed')await c.query("UPDATE payments SET status='paid',updated_at=now() WHERE order_id=$1",[id]);
-  });res.json({ok:true});
+  // Thủ tục update_order_status khóa đơn; trigger trg_orders_guard kiểm tra vòng đời trong CSDL.
+  const out=await transaction(req.user.email,async c=>(await c.query('CALL update_order_status($1,$2,NULL,NULL)',[id,status])).rows[0]);
+  res.json({ok:true,...out});
 });
 app.get('/api/admin/audit',async(req,res)=>res.json({logs:(await pool.query('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 100')).rows}));
 app.post('/api/admin/notifications',async(req,res)=>{const b=z.object({title:z.string().trim().min(3).max(120),body:z.string().trim().min(5).max(1000)}).parse(req.body);await pool.query("INSERT INTO notifications(audience,title,body) VALUES('all',$1,$2)",[b.title,b.body]);res.json({ok:true});});
 
-app.get('/api/admin/database',async(req,res)=>{
-  const [procedures,triggers,indexes,benchmarks]=await Promise.all([
-    pool.query("SELECT p.proname name,pg_get_function_arguments(p.oid) arguments FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='p'"),
-    pool.query("SELECT trigger_name name,event_manipulation event,event_object_table table_name FROM information_schema.triggers WHERE trigger_schema='public' ORDER BY 1,2"),
-    pool.query("SELECT tablename,indexname,indexdef FROM pg_indexes WHERE schemaname='public' ORDER BY tablename,indexname"),
-    pool.query('SELECT * FROM benchmark_results ORDER BY id DESC LIMIT 10')
-  ]);res.json({procedures:procedures.rows,triggers:triggers.rows,indexes:indexes.rows,benchmarks:benchmarks.rows});
-});
-app.post('/api/admin/database/rollback',async(req,res)=>{
-  const c=await pool.connect();let rolledBack=false;
-  try{
-    const p=(await c.query('SELECT id,price FROM products WHERE active AND stock>0 ORDER BY price,id LIMIT 1')).rows[0];if(!p)throw new Error('Cần ít nhất một sản phẩm còn hàng.');
-    const snapshot=async()=> (await c.query(`SELECT (SELECT stock FROM products WHERE id=$1) stock,(SELECT count(*) FROM orders WHERE user_id=$2) orders,(SELECT wallet_balance FROM users WHERE id=$2) wallet,(SELECT count(*) FROM audit_logs) audit_logs,(SELECT count(*) FROM notifications) notifications`,[p.id,req.user.id])).rows[0];
-    const before=await snapshot();await c.query('BEGIN');await c.query("SELECT set_config('app.actor',$1,true)",[req.user.email+' (rollback demo)']);
-    const output=(await c.query('CALL place_order($1,$2::jsonb,$3,$4::jsonb,$5,NULL,NULL)',[req.user.id,JSON.stringify([{product_id:p.id,quantity:1}]),Number(req.user.wallet_balance)>=Number(p.price)?'wallet':'cod',JSON.stringify({name:'Rollback demo',phone:'0900000000',detail:'Không giao hàng - dữ liệu thử'}),randomUUID()])).rows[0];
-    const during=await snapshot();
-    // Deliberate SQL error after order, stock and trigger writes.
-    try{await c.query('SELECT 1/0');}catch{await c.query('ROLLBACK');rolledBack=true;}
-    const after=await snapshot();res.json({before,during,after,restored:JSON.stringify(before)===JSON.stringify(after),output,error:'division by zero',steps:['BEGIN','CALL place_order(...)','Ghi đơn, trừ kho, chạy trigger','SELECT 1/0 → lỗi có chủ đích','ROLLBACK','Đọc lại dữ liệu để đối chiếu']});
-  }finally{if(!rolledBack)await c.query('ROLLBACK');c.release();}
-});
-let benchmarking=false;
-app.post('/api/admin/database/benchmark',async(req,res)=>{
-  if(benchmarking)return res.status(409).json({error:'Đang đo hiệu năng. Vui lòng chờ.'});benchmarking=true;const c=await pool.connect();
-  try{
-    await c.query('BEGIN');await c.query("SET LOCAL statement_timeout='30s'");
-    await c.query("CREATE TEMP TABLE bench_products ON COMMIT DROP AS SELECT n id,'TOY-'||lpad(n::text,8,'0') sku,(n%5) category,100000+(n%100)*1000 price FROM generate_series(1,200000) n");await c.query('ANALYZE bench_products');
-    const query="EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) SELECT * FROM bench_products WHERE sku='TOY-00199999'";
-    const measure=async()=>{const runs=[];let plan;for(let i=0;i<7;i++){plan=(await c.query(query)).rows[0]['QUERY PLAN'][0];runs.push(plan['Execution Time']);}runs.sort((a,b)=>a-b);return {ms:runs[3],plan,runs};};
-    await c.query(query);const before=await measure();await c.query('CREATE INDEX idx_bench_sku ON bench_products(sku)');await c.query('ANALYZE bench_products');await c.query(query);const after=await measure();
-    const result=(await c.query('INSERT INTO benchmark_results(row_count,before_ms,after_ms,before_plan,after_plan) VALUES(200000,$1,$2,$3,$4) RETURNING *',[before.ms,after.ms,JSON.stringify(before.plan),JSON.stringify(after.plan)])).rows[0];await c.query('COMMIT');res.json({...result,query:query.replace('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) ',''),before_runs:before.runs,after_runs:after.runs});
-  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();benchmarking=false;}
-});
+app.get('/api/admin/features',(req,res)=>res.json({db_lab:DB_LAB_ENABLED,gemini:!!process.env.GEMINI_API_KEY}));
+analyticsRoutes(app);
+if(DB_LAB_ENABLED)labRoutes(app);
 
 app.get('/api/admin/ai',async(req,res)=>res.json({configured:!!process.env.GEMINI_API_KEY,model:model(),index_status:indexingProgress(),...(await pool.query('SELECT count(*)::int total,count(*) FILTER(WHERE embedding IS NOT NULL AND embedding_model=$1)::int indexed FROM products WHERE active',[model()])).rows[0]}));
 app.post('/api/admin/ai/index',async(req,res)=>res.json(await indexProducts()));
-app.get('/api/admin/insights',async(req,res)=>{
-  const [forecast,segments]=await Promise.all([
-    pool.query(`SELECT p.id,p.name,p.stock,p.art,p.color,COALESCE(sum(i.quantity) FILTER(WHERE o.created_at>=current_date-28 AND o.created_at<current_date),0)::int sold_28,COALESCE(sum(i.quantity) FILTER(WHERE o.created_at>=current_date-7 AND o.created_at<current_date),0)::int sold_7,COALESCE(sum(i.quantity) FILTER(WHERE o.created_at>=current_date-14 AND o.created_at<current_date-7),0)::int previous_7,ceil(COALESCE(sum(i.quantity) FILTER(WHERE o.created_at>=current_date-28 AND o.created_at<current_date),0)/28.0*7)::int forecast_7 FROM products p LEFT JOIN order_items i ON i.product_id=p.id AND i.order_id IN(SELECT id FROM orders WHERE status IN('paid','shipping','completed')) LEFT JOIN orders o ON o.id=i.order_id WHERE p.active GROUP BY p.id ORDER BY forecast_7 DESC,p.id`),
-    pool.query(`SELECT u.id,u.name,u.email,count(o.id)::int frequency,COALESCE(sum(o.total),0) monetary,EXTRACT(DAY FROM now()-max(o.created_at))::int recency,CASE WHEN count(o.id)=0 THEN 'Khách hàng mới' WHEN max(o.created_at)<now()-interval '30 days' THEN 'Cần chăm sóc' WHEN sum(o.total)>=2000000 AND count(o.id)>=3 THEN 'Khách hàng thân thiết' ELSE 'Khách hàng tiềm năng' END segment FROM users u LEFT JOIN orders o ON o.user_id=u.id AND o.status IN('paid','shipping','completed') WHERE u.role='customer' GROUP BY u.id ORDER BY monetary DESC`)
-  ]);res.json({forecast:forecast.rows,segments:segments.rows,method:'Trung bình bán hàng 28 ngày để dự báo 7 ngày; phân nhóm khách theo quy tắc RFM. Đây là baseline thống kê, không gọi Gemini và chưa phải mô hình ML đã huấn luyện.'});
-});
 
 app.use((err,req,res,next)=>{
   if(err instanceof z.ZodError)return res.status(400).json({error:err.issues.map(v=>v.message).join('. ')});

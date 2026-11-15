@@ -22,6 +22,8 @@ const catalog=[
 try{
  if(Number((await pool.query('SELECT count(*) FROM products')).rows[0].count)>0){console.log('Đã có dữ liệu; bỏ qua seed để giữ nguyên đơn hàng hiện có.');}
  else await transaction('seed (dữ liệu minh họa)',async c=>{
+  // Nạp hàng loạt: trigger ràng buộc vẫn chạy, nhưng không gửi thông báo/ghi nhật ký cho từng đơn mẫu.
+  await c.query("SELECT set_config('app.bulk_load','on',true)");
   const admin=(await c.query("INSERT INTO users(name,email,password_hash,role,wallet_balance) VALUES('Quản trị Toyjoy','admin@toyjoy.vn',$1,'admin',5000000) RETURNING id",[hashPassword('Admin@12345')])).rows[0];
   const customers=[];
   for(const [i,name] of ['Minh Anh','Hoàng Nam','Linh Chi','Bảo Ngọc','Tuấn Kiệt','Gia Hân','Thanh Hà','Khánh An'].entries()){
@@ -32,7 +34,8 @@ try{
   for(let day=59;day>=0;day--){for(let j=0;j<(day%3)+1;j++){
     const customer=customers[(day+j)%6],pid=((day*3+j*5)%catalog.length)+1;
     const out=(await c.query('CALL place_order($1,$2::jsonb,$3,$4::jsonb,$5,NULL,NULL)',[customer.id,JSON.stringify([{product_id:pid,quantity:1+(day+j)%3}]),'cod',JSON.stringify({name:'Khách hàng minh họa',phone:'0901234567',detail:'Địa chỉ giả lập phục vụ đồ án'}),randomUUID()])).rows[0];
-    await c.query("UPDATE orders SET status='completed',created_at=current_date-($2::int*interval '1 day')+interval '10 hours' WHERE id=$1",[out.p_order_id,day]);await c.query("UPDATE payments SET status='paid' WHERE order_id=$1",[out.p_order_id]);
+    // Đi đúng vòng đời mà trigger trg_orders_guard cho phép: Chờ xác nhận → Đang giao → Hoàn tất.
+    await c.query("UPDATE orders SET status='shipping',created_at=least(now()-interval '5 minutes',current_date-($2::int*interval '1 day')+interval '10 hours') WHERE id=$1",[out.p_order_id,day]);await c.query("UPDATE orders SET status='completed' WHERE id=$1",[out.p_order_id]);await c.query("UPDATE payments SET status='paid' WHERE order_id=$1",[out.p_order_id]);
   }}
   for(const [i,p] of catalog.entries())await c.query('UPDATE products SET stock=$1 WHERE sku=$2',[p[6],p[0]]);
   await c.query("INSERT INTO notifications(audience,title,body) VALUES('all','Chào mừng đến với Toyjoy!','Khám phá những món đồ chơi giúp bé lớn lên cùng niềm vui. Dữ liệu và số dư ví hiện tại là dữ liệu demo cho đồ án.');");

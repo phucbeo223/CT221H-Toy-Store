@@ -24,6 +24,8 @@ try{
 // Import cached photos on a new database, preserve admin edits on later starts.
 if(missing)run('scripts/import-photo-catalog.mjs','--from-cache');
 else console.log('Danh mục ảnh đã có; giữ nguyên dữ liệu cửa hàng.');
+// Lịch sử bán hàng 90 ngày cho dự báo và phân loại khách (chỉ tạo một lần).
+run('scripts/seed-history.mjs');
 
 process.argv.push('--production');
 await import('./start-local.mjs');

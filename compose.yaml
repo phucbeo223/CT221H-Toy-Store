@@ -18,6 +18,9 @@ services:
       APP_ORIGIN: http://localhost:${DOCKER_PORT:-5173}
       API_ORIGIN: http://127.0.0.1:3001
       COOKIE_SECURE: "false"
+      DB_PUBLIC_PORT: ${DB_PORT:-5434}
+      # Phòng thực hành CSDL trên web: mặc định tắt, bật khi trình bày bằng DB_LAB_ENABLED=1.
+      DB_LAB_ENABLED: ${DB_LAB_ENABLED:-0}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}
       GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-2.5-flash}
@@ -33,6 +36,9 @@ services:
   db:
     image: postgres:18-alpine
     restart: unless-stopped
+    # Mở cổng trên loopback để kết nối pgAdmin/DBeaver/psql: 127.0.0.1:5434 (đổi bằng DB_PORT trong .env).
+    ports:
+      - "127.0.0.1:${DB_PORT:-5434}:5432"
     environment:
       POSTGRES_USER: toyjoy
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-toyjoy-local-demo}
@@ -44,5 +50,31 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  # pgAdmin – giao diện quản trị PostgreSQL để demo phần CSDL. Chỉ chạy khi dùng profile "lab":
+  #   docker compose --profile lab up -d   →  http://localhost:5050
+  # Kết nối tới CSDL toyjoy đã được cấu hình sẵn; kịch bản db/demo/*.sql nằm ở File > Open > toyjoy-demo.
+  pgadmin:
+    image: dpage/pgadmin4:9.18.0
+    profiles: ["lab"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@toyjoy.vn
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-toyjoy-local-demo}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED: "False"
+      PGPASS_LINE: db:5432:*:toyjoy:${POSTGRES_PASSWORD:-toyjoy-local-demo}
+    # Tạo tệp mật khẩu trong container (quyền 600) để pgAdmin kết nối không cần gõ mật khẩu.
+    entrypoint: ["/bin/sh", "-c", "printf '%s\\n' \"$$PGPASS_LINE\" > /tmp/pgpass && chmod 600 /tmp/pgpass && exec /entrypoint.sh"]
+    volumes:
+      - ./docker/pgadmin/servers.json:/pgadmin4/servers.json:ro
+      - ./db/demo:/home/pgadmin/toyjoy-demo:ro
+      - pgadmin_data:/var/lib/pgadmin
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
 volumes:
   toyjoy_data:
+  pgadmin_data:

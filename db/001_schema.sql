@@ -67,8 +67,13 @@ CREATE OR REPLACE FUNCTION audit_changes() RETURNS trigger LANGUAGE plpgsql AS $
 DECLARE before_row jsonb; after_row jsonb;
 BEGIN
   IF TG_OP<>'INSERT' THEN before_row=to_jsonb(OLD)-'embedding'; END IF;
-  IF TG_OP<>'DELETE' THEN after_row=to_jsonb(NEW)-'embedding'; END IF;
-  IF TG_OP='UPDATE' AND (before_row-'updated_at'-'embedding_model'-'embedding_hash') IS NOT DISTINCT FROM (after_row-'updated_at'-'embedding_model'-'embedding_hash') THEN RETURN NEW; END IF;
+  -- Nạp dữ liệu lịch sử hàng loạt (app.bulk_load=on) không ghi nhật ký từng dòng.
+  IF current_setting('app.bulk_load',true)='on' THEN RETURN COALESCE(NEW,OLD); END IF;
+  -- Không lưu vector embedding và mật khẩu băm vào nhật ký.
+  IF TG_OP<>'INSERT' THEN before_row=to_jsonb(OLD)-'embedding'-'password_hash'; END IF;
+  IF TG_OP<>'DELETE' THEN after_row=to_jsonb(NEW)-'embedding'-'password_hash'; END IF;
+  -- Bỏ qua cập nhật chỉ thay đổi cột kỹ thuật hoặc cột đồng bộ tự động.
+  IF TG_OP='UPDATE' AND (before_row-'updated_at'-'embedding_model'-'embedding_hash'-'sold_count') IS NOT DISTINCT FROM (after_row-'updated_at'-'embedding_model'-'embedding_hash'-'sold_count') THEN RETURN NEW; END IF;
   INSERT INTO audit_logs(table_name,record_id,operation,old_data,new_data,actor)
   VALUES(TG_TABLE_NAME,COALESCE(after_row->>'id',before_row->>'id'),TG_OP,before_row,after_row,COALESCE(NULLIF(current_setting('app.actor',true),''),'database'));
   IF TG_OP='DELETE' THEN RETURN OLD; END IF;
@@ -79,14 +84,28 @@ CREATE TRIGGER trg_products_audit AFTER INSERT OR UPDATE OR DELETE ON products F
 DROP TRIGGER IF EXISTS trg_orders_audit ON orders;
 CREATE TRIGGER trg_orders_audit AFTER INSERT OR UPDATE OR DELETE ON orders FOR EACH ROW EXECUTE FUNCTION audit_changes();
 
+-- Định dạng tiền Việt Nam: 249000 -> '249.000đ'.
+CREATE OR REPLACE FUNCTION vnd(amount bigint) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT replace(to_char(amount,'FM999,999,999,990'),',','.')||'đ'
+$$;
+
 CREATE OR REPLACE FUNCTION product_events() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.price<OLD.price THEN
-    INSERT INTO notifications(audience,title,body) VALUES('all','Giá mới, niềm vui mới!',NEW.name||' vừa giảm từ '||OLD.price||'đ xuống '||NEW.price||'đ.');
+  IF COALESCE(current_setting('app.bulk_load',true),'')<>'on' THEN
+    -- Giá giảm: thông báo cho tất cả khách hàng.
+    IF NEW.price<OLD.price THEN
+      INSERT INTO notifications(audience,title,body) VALUES('all','Giá mới, niềm vui mới!',NEW.name||' vừa giảm từ '||vnd(OLD.price)||' xuống '||vnd(NEW.price)||'.');
+    END IF;
+    -- Hàng về sau khi hết: thông báo cho tất cả khách hàng.
+    IF OLD.stock=0 AND NEW.stock>0 AND NEW.active THEN
+      INSERT INTO notifications(audience,title,body) VALUES('all','Hàng về rồi!',NEW.name||' đã có hàng trở lại ('||NEW.stock||' sản phẩm).');
+    END IF;
+    -- Tồn kho xuống ngưỡng 5: báo admin.
+    IF NEW.stock<=5 AND OLD.stock>5 THEN
+      INSERT INTO notifications(audience,title,body) VALUES('admin','Sản phẩm sắp hết hàng',NEW.name||' chỉ còn '||NEW.stock||' sản phẩm.');
+    END IF;
   END IF;
-  IF NEW.stock<=5 AND OLD.stock>5 THEN
-    INSERT INTO notifications(audience,title,body) VALUES('admin','Sản phẩm sắp hết hàng',NEW.name||' chỉ còn '||NEW.stock||' sản phẩm.');
-  END IF;
+  -- Đồng bộ dữ liệu: nội dung mô tả đổi thì vector embedding cũ không còn đúng.
   IF (NEW.name,NEW.description,NEW.category,NEW.min_age,NEW.max_age) IS DISTINCT FROM (OLD.name,OLD.description,OLD.category,OLD.min_age,OLD.max_age) THEN
     NEW.embedding=NULL; NEW.embedding_hash=NULL; NEW.embedding_model=NULL;
   END IF;
@@ -95,9 +114,15 @@ END $$;
 DROP TRIGGER IF EXISTS trg_product_events ON products;
 CREATE TRIGGER trg_product_events BEFORE UPDATE ON products FOR EACH ROW EXECUTE FUNCTION product_events();
 
+CREATE OR REPLACE FUNCTION order_status_label(p_status text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE p_status WHEN 'pending' THEN 'Chờ xác nhận' WHEN 'paid' THEN 'Đã thanh toán' WHEN 'shipping' THEN 'Đang giao hàng'
+    WHEN 'completed' THEN 'Hoàn tất' WHEN 'cancelled' THEN 'Đã hủy' ELSE p_status END
+$$;
+
 CREATE OR REPLACE FUNCTION order_events() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  INSERT INTO notifications(user_id,audience,title,body) VALUES(NEW.user_id,'user','Đơn hàng TJ-'||lpad(NEW.number::text,5,'0'), 'Trạng thái đơn hàng: '||NEW.status);
+  IF current_setting('app.bulk_load',true)='on' THEN RETURN NEW; END IF;
+  INSERT INTO notifications(user_id,audience,title,body) VALUES(NEW.user_id,'user','Đơn hàng TJ-'||lpad(NEW.number::text,5,'0'), 'Trạng thái đơn hàng: '||order_status_label(NEW.status));
   RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS trg_order_events ON orders;
@@ -133,6 +158,7 @@ BEGIN
   END LOOP;
   IF p_method='wallet' THEN UPDATE users SET wallet_balance=wallet_balance-p_total WHERE id=p_user_id; END IF;
   INSERT INTO payments(order_id,amount,method,status) VALUES(p_order_id,p_total,p_method,CASE WHEN p_method='wallet' THEN 'paid' ELSE 'pending' END);
+  RAISE NOTICE 'place_order: đã tạo đơn % cho khách %, tổng %, thanh toán %', p_order_id, user_row.email, vnd(p_total), p_method;
 END $$;
 
 CREATE OR REPLACE PROCEDURE cancel_order(IN p_user_id uuid, IN p_order_id uuid, OUT p_status text) LANGUAGE plpgsql AS $$
@@ -152,6 +178,9 @@ BEGIN
   ELSE UPDATE payments SET status='cancelled',updated_at=now() WHERE order_id=p_order_id;
   END IF;
   UPDATE orders SET status='cancelled' WHERE id=p_order_id; p_status='cancelled';
+  RAISE NOTICE 'cancel_order: đã hủy đơn TJ-%, hoàn % sản phẩm vào kho%', lpad(order_row.number::text,5,'0'),
+    (SELECT sum(quantity) FROM order_items WHERE order_id=p_order_id),
+    CASE WHEN order_row.payment_method='wallet' THEN ', hoàn '||vnd(order_row.total)||' vào ví' ELSE '' END;
 END $$;
 
 -- Exact cosine similarity. No extension needed; only compares genuine Gemini embeddings.

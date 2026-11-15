@@ -11,14 +11,15 @@ export async function answerChat({message,history=[],user},deps={db:pool,embed,f
   let business=null,segments=[],forecast=[];
   if(businessQuestion)business=(await deps.db.query(`SELECT (SELECT count(*) FROM orders WHERE status<>'cancelled') orders,(SELECT coalesce(sum(amount),0) FROM payments WHERE status='paid') collected,(SELECT count(*) FROM users WHERE role='customer') customers,(SELECT count(*) FROM products WHERE active AND stock<=5) low_stock`)).rows[0];
   if(businessQuestion){
-    segments=(await deps.db.query(`SELECT u.name,count(o.id)::int frequency,coalesce(sum(o.total),0) monetary,EXTRACT(DAY FROM now()-max(o.created_at))::int recency,CASE WHEN count(o.id)=0 THEN 'Khách hàng mới' WHEN max(o.created_at)<now()-interval '30 days' THEN 'Cần chăm sóc' WHEN sum(o.total)>=2000000 AND count(o.id)>=3 THEN 'Khách hàng thân thiết' ELSE 'Khách hàng tiềm năng' END segment FROM users u LEFT JOIN orders o ON o.user_id=u.id AND o.status IN('paid','shipping','completed') WHERE u.role='customer' GROUP BY u.id ORDER BY monetary DESC LIMIT 100`)).rows;
-    forecast=(await deps.db.query(`SELECT p.name,p.stock,ceil(coalesce(sum(i.quantity),0)/28.0*7)::int forecast_7 FROM products p LEFT JOIN order_items i ON i.product_id=p.id AND i.order_id IN(SELECT id FROM orders WHERE status IN('paid','shipping','completed') AND created_at>=current_date-28 AND created_at<current_date) WHERE p.active GROUP BY p.id ORDER BY forecast_7 DESC,p.id LIMIT 10`)).rows;
+    // Hai hàm phân tích nằm trong PostgreSQL (db/005_analytics.sql), dùng chung với Phòng thực hành CSDL.
+    segments=(await deps.db.query('SELECT name,segment,frequency,monetary,recency_days FROM customer_segments(180)')).rows;
+    forecast=(await deps.db.query('SELECT name,stock,forecast,method,days_left FROM forecast_product_demand(7,28) ORDER BY forecast DESC LIMIT 10')).rows;
   }
   if(businessQuestion){
     const groups=Object.groupBy(segments,s=>s.segment);
-    const summaries=Object.entries(groups).map(([group,rows])=>`${group}: ${rows.length} khách (${rows.map(r=>r.name).join(', ')})`).join('\n');
-    const predictions=forecast.slice(0,5).map(p=>`${p.name}: dự báo ${p.forecast_7} món/7 ngày, còn ${p.stock}`).join('\n');
-    return {reply:`Số liệu trực tiếp từ PostgreSQL:\nĐã thu thanh toán: ${vnd(business.collected)}.\nKhách hàng: ${business.customers}. Đơn hợp lệ: ${business.orders}. Sản phẩm tồn kho ≤5: ${business.low_stock}.\n\nPhân nhóm RFM (tối đa 100 khách):\n${summaries||'Chưa có khách hàng.'}\n\nQuy tắc: chưa mua → mới; lần mua cuối hơn 30 ngày → cần chăm sóc; ít nhất 3 đơn và 2 triệu đồng → thân thiết; còn lại → tiềm năng.\n\nDự báo nổi bật:\n${predictions||'Chưa có dữ liệu.'}\nDự báo = lượng bán 28 ngày đầy đủ / 28 × 7, làm tròn lên. Đây là baseline và dữ liệu demo, chưa phải mô hình ML.`,products:[],retrieval:'local',model:'PostgreSQL · quy tắc nghiệp vụ'};
+    const summaries=Object.entries(groups).map(([group,rows])=>`${group}: ${rows.length} khách (${rows.slice(0,6).map(r=>r.name).join(', ')}${rows.length>6?', …':''})`).join('\n');
+    const predictions=forecast.slice(0,5).map(p=>`${p.name}: dự báo ${p.forecast} món/7 ngày (${p.method}), còn ${p.stock}`).join('\n');
+    return {reply:`Số liệu trực tiếp từ PostgreSQL:\nĐã thu thanh toán: ${vnd(business.collected)}.\nKhách hàng: ${business.customers}. Đơn hợp lệ: ${business.orders}. Sản phẩm tồn kho ≤5: ${business.low_stock}.\n\nPhân nhóm RFM (180 ngày gần nhất):\n${summaries||'Chưa có khách hàng.'}\n\nCách chấm: R (mua gần đây), F (số đơn), M (tổng chi) được chấm 1–5 theo phân vị dữ liệu thật (cume_dist), không dùng ngưỡng cố định.\n\nDự báo nổi bật:\n${predictions||'Chưa có dữ liệu.'}\nMỗi sản phẩm so sánh trung bình trượt với hồi quy tuyến tính trên 28 ngày, chọn cách có sai số MAE nhỏ hơn khi kiểm tra trên 7 ngày cuối. Dữ liệu là dữ liệu demo.`,products:[],retrieval:'local',model:'PostgreSQL · quy tắc nghiệp vụ'};
   }
   if(orderQuestion){
     if(!user)return {reply:'Đăng nhập rồi mở Tài khoản → Đơn hàng để xem đơn của bạn. Cần hỗ trợ thì chọn Nhắn admin.',products:[],retrieval:'local'};
@@ -28,7 +29,7 @@ export async function answerChat({message,history=[],user},deps={db:pool,embed,f
   }
 
   if(!process.env.GEMINI_API_KEY)throw Object.assign(new Error('Chatbot đang chờ Gemini API key. Bạn vẫn có thể nhắn trực tiếp cho admin.'),{status:503});
-  const catalog=(await deps.db.query(`SELECT id,sku,name,description,category,price,original_price,stock,min_age,max_age,art,color,badge,sort_order,active,image_url,image_alt FROM products WHERE active ORDER BY sort_order,id LIMIT 100`)).rows;
+  const catalog=(await deps.db.query(`SELECT id,sku,name,description,category,price,original_price,stock,min_age,max_age,art,color,badge,sort_order,active,image_url,image_alt FROM products WHERE active ORDER BY sort_order,id LIMIT 300`)).rows;
   // Resolve short follow-ups against the recent conversation, not just the final sentence.
   const query=[...history.filter(h=>h.role==='user').slice(-2).map(h=>h.text),message].join('\n').slice(-1500);
   let suggested=[],retrieval='catalog';

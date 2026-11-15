@@ -5,7 +5,7 @@ const proxy = async (request: Request) => {
   const headers=new Headers();
   for(const name of ['content-type','cookie','origin']){const value=request.headers.get(name);if(value)headers.set(name,value);}
   try{
-    const timeout=url.pathname.endsWith('/chat')?55000:url.pathname.endsWith('/ai/index')?125000:url.pathname.endsWith('/benchmark')?45000:url.pathname.includes('/search/')?30000:12000;
+    const timeout=url.pathname.includes('/lab/index')?185000:url.pathname.endsWith('/chat')?55000:url.pathname.endsWith('/ai/index')?125000:url.pathname.endsWith('/benchmark')?45000:url.pathname.includes('/search/')?30000:12000;
     const response=await fetch(origin+url.pathname+url.search,{method:request.method,headers,body:['GET','HEAD'].includes(request.method)?undefined:await request.text(),redirect:'manual',signal:AbortSignal.timeout(timeout)});
     const out=new Headers({'Content-Type':response.headers.get('content-type')||'application/json','Cache-Control':'no-store'});
     for(const cookie of response.headers.getSetCookie())out.append('Set-Cookie',cookie);

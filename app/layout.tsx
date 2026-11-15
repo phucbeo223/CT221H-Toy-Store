@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "@/components/toyjoy.css";
+import "@/components/storefront.css";
 
 export const metadata: Metadata = {
   title: "Toyjoy — Niềm vui nhỏ, thế giới lớn",
