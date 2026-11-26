@@ -16,6 +16,7 @@
 /out/
 next-env.d.ts
 *.tsbuildinfo
+__pycache__/
 
 # Test output
 /coverage/

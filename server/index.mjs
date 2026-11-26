@@ -8,6 +8,7 @@ import {PRODUCT_CATEGORIES} from '../lib/categories.mjs';
 import {answerChat} from './chat.mjs';
 import {supportRoutes} from './support.mjs';
 import {labRoutes,analyticsRoutes} from './lab.mjs';
+import {mlRoutes} from './ml.mjs';
 
 // Phòng thực hành CSDL là công cụ trình bày đồ án, mặc định TẮT; bật bằng DB_LAB_ENABLED=1.
 // Demo chính chạy trực tiếp trong pgAdmin (docker compose --profile lab) với các tệp db/demo/*.sql.
@@ -124,6 +125,7 @@ app.post('/api/admin/notifications',async(req,res)=>{const b=z.object({title:z.s
 
 app.get('/api/admin/features',(req,res)=>res.json({db_lab:DB_LAB_ENABLED,gemini:!!process.env.GEMINI_API_KEY}));
 analyticsRoutes(app);
+mlRoutes(app);
 if(DB_LAB_ENABLED)labRoutes(app);
 
 app.get('/api/admin/ai',async(req,res)=>res.json({configured:!!process.env.GEMINI_API_KEY,model:model(),index_status:indexingProgress(),...(await pool.query('SELECT count(*)::int total,count(*) FILTER(WHERE embedding IS NOT NULL AND embedding_model=$1)::int indexed FROM products WHERE active',[model()])).rows[0]}));

@@ -20,6 +20,8 @@
     "db:history": "node --env-file=.env scripts/seed-history.mjs",
     "test": "node --env-file=.env --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
+    "ml:install": "python -m pip install -r ml/requirements.txt",
+    "ml:test": "python -m unittest discover -s ml -p test_*.py",
     "start:local": "node scripts/start-local.mjs",
     "catalog:import": "node --env-file=.env scripts/import-photo-catalog.mjs --from-cache",
     "catalog:refresh": "node --env-file=.env scripts/import-photo-catalog.mjs",

@@ -26,6 +26,8 @@ services:
       GEMINI_CHAT_MODEL: ${GEMINI_CHAT_MODEL:-gemini-2.5-flash}
     ports:
       - "127.0.0.1:${DOCKER_PORT:-5173}:5173"
+    volumes:
+      - toyjoy_ml:/app/.local/ml
     healthcheck:
       test: ["CMD", "node", "scripts/docker-healthcheck.mjs"]
       interval: 10s
@@ -77,4 +79,5 @@ services:
       - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
 volumes:
   toyjoy_data:
+  toyjoy_ml:
   pgadmin_data:

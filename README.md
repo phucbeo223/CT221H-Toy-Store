@@ -160,11 +160,30 @@ Tài liệu Gemini: https://ai.google.dev/gemini-api/docs/embeddings
 
 API chatbot: [Gemini GenerateContent](https://ai.google.dev/api/generate-content). Khi không có khóa hoặc Gemini lỗi/hết hạn mức, chatbot hiển thị lỗi rõ ràng; hộp thư admin và luồng mua hàng vẫn hoạt động.
 
-## Dự báo và phân nhóm
+## Bài tập nhóm CT255H: so sánh thuật toán và dự báo lượng bán
+
+Đăng nhập admin → **Học máy & dự báo** → chọn tiêu chí → **Huấn luyện & chọn mô hình**. Phần này dùng Python/scikit-learn để huấn luyện từ PostgreSQL, không cần Gemini. So sánh Linear Regression, Decision Tree (2 độ sâu), kNN (2 giá trị k), SVR RBF (2 giá trị C), ANN/MLP và trung bình 28 ngày. Mặc định chọn cấu hình có RMSE kiểm định thấp nhất để hạn chế sai số lớn khi lập kế hoạch nhập hàng; có thể chọn MAE trước khi chạy. MAE và RMSE đều được hiển thị, cùng tổng lượng bán thực tế/dự báo để thấy độ lệch.
+
+Chạy cục bộ cần thêm Python >=3.11 và thư viện:
+
+```powershell
+python -m pip install -r ml/requirements.txt
+npm run start:local
+```
+
+Nếu Python không nằm trong PATH, đặt `PYTHON_BIN="C:/duong-dan/python.exe"` trong `.env`. Docker đã cài Python và lưu kết quả vào volume `toyjoy_ml`. Cần ít nhất 70 ngày lịch và ít nhất 28 ngày có bán trong 56 ngày gần nhất. Trên CSDL demo mới, `npm run db:history` tạo 90 ngày dữ liệu **giả lập**; hệ thống không tự sinh thêm dữ liệu khi bấm huấn luyện.
+
+Mô hình được chọn bằng 3 cửa sổ kiểm định theo thời gian, mỗi cửa sổ dự báo 7 ngày; tuần cuối được giữ riêng để đánh giá, rồi cấu hình được chọn huấn luyện lại trên toàn bộ lịch sử. Chuẩn hóa chỉ học từ phần huấn luyện; dự báo nhiều ngày dùng các dự báo trước đó thay vì nhìn số bán thực tế trong tương lai. Trang quản trị có bảng sai số, biểu đồ, dự báo 7 ngày, gợi ý nhập hàng và tải JSON phục vụ báo cáo. Kết quả và dữ liệu tổng hợp đầu vào lưu trong `.local/ml/`, không chứa thông tin khách hàng và không đưa vào Git.
+
+Bản triển khai trên máy này dùng CSDL demo riêng `toyjoy_bi` tại cụm PostgreSQL `127.0.0.1:5433`, không sửa dữ liệu CSDL `toyjoy` cũ. Sau khi máy khởi động lại, nếu cụm PostgreSQL tắt, mở PowerShell tại `D:\CT221H_PROJECT\toyjoy` và chạy `npm run db:setup`, sau đó trở lại `D:\CT221H_PROJECT\Toy-Store-SQL` và chạy `npm run start:local`. Trên máy mới, dùng luồng Docker hoặc cài mới ở trên; các cấu hình riêng trong `.env` không được chia sẻ.
+
+Chi tiết phương pháp, liên hệ Lab 1–10 và kịch bản trình bày: [docs/ML_DEMO.md](docs/ML_DEMO.md).
+
+## Phân tích SQL và phân nhóm
 
 - Dự báo 7 ngày: lượng bán trong 28 ngày lịch đầy đủ trước hôm nay / 28 × 7, làm tròn lên. Chỉ tính đơn paid/shipping/completed; không tính pending/cancelled.
 - RFM: số ngày từ lần mua gần nhất, số đơn và tổng giá trị mua. Không có đơn → mới; hơn 30 ngày → cần chăm sóc; ít nhất 3 đơn và 2 triệu đồng → thân thiết; còn lại → tiềm năng.
-- Đây là baseline thống kê và quy tắc nghiệp vụ, **chưa phải mô hình ML huấn luyện** và không gọi Gemini để tự bịa số liệu. AI chính theo đề là tìm kiếm ngữ nghĩa; việc đánh giá chất lượng Gemini phải chờ key.
+- Phần SQL trong tab **AI & phân tích** là baseline thống kê/quy tắc nghiệp vụ. Phần học máy huấn luyện và so sánh DT/kNN/SVR/ANN nằm trong tab **Học máy & dự báo**.
 - 120 đơn lịch sử và 8 khách hàng ban đầu đều là dữ liệu giả lập, không phải dữ liệu kinh doanh thật.
 
 ## Kiểm tra
@@ -174,6 +193,7 @@ Khởi động API và PostgreSQL trước khi chạy:
 ```powershell
 npm run typecheck
 npm test
+npm run ml:test
 node --env-file=.env scripts/check-api.mjs
 npm run build
 ```
@@ -188,6 +208,9 @@ Benchmark lấy trung vị 7 lần sau warm-up, cùng dữ liệu và cùng truy
 app/                       Layout, trang cửa hàng, route proxy /api
 components/shop.tsx        Giao diện khách hàng
 components/admin.tsx       Quản trị và demo đề bài
+components/ml.tsx          So sánh mô hình, biểu đồ và kế hoạch nhập hàng
+ml/forecast.py             Huấn luyện, kiểm định thời gian và dự báo 7 ngày
+server/ml.mjs              API quản trị, xuất dữ liệu tổng hợp và tác vụ Python
 components/toy-art.tsx     Minh họa đồ chơi bằng SVG
 components/toyjoy.css      Giao diện responsive
 server/index.mjs           API, phân quyền, benchmark và phân tích
